@@ -8,81 +8,83 @@ import { useCollaboration } from '../hooks/useCollaboration'
 import './Editor.css'
 
 const Editor = () => {
-  const [isLoaded, setIsLoaded] = useState(false)
+  const [initialData, setInitialData] = useState<{ doc: any; version: number } | null>(null)
+  const [isReady, setIsReady] = useState(false)
   const { catchUp, sendSteps, receiveSteps } = useCollaboration()
   const pollingRef = useRef<ReturnType<typeof setInterval> | null>(null)
 
-  const editor = useEditor({
-    extensions: [
-      StarterKit.configure({ history: false }),
-      Collaboration,
-    ],
-    content: '<p>Connecting to collaboration service…</p>',
-  })
-
   useEffect(() => {
-    if (!editor || isLoaded) return
-
     catchUp()
-      .then(({ doc, version }) => {
-        if (doc) {
-          editor.commands.setContent(doc)
-        }
-        editor.chain().focus().run()
-        editor.view.dispatch(receiveTransaction(editor.state, [], []))
-        editor?.chain().setMeta('collabVersion', version)
-        setIsLoaded(true)
-      })
+      .then(setInitialData)
       .catch(error => {
         console.error(error)
-        setIsLoaded(true)
+        setInitialData({ doc: null, version: 0 })
       })
-  }, [editor, isLoaded, catchUp])
+  }, [catchUp])
+
+  const editor = useEditor(
+    {
+      extensions: [
+        StarterKit.configure({ history: false }),
+        Collaboration.configure({ version: initialData?.version ?? 0 }),
+      ],
+      content: initialData?.doc ?? '<p>Loading latest document…</p>',
+      editable: Boolean(initialData),
+    },
+    [initialData?.version]
+  )
 
   useEffect(() => {
-    if (!editor || !isLoaded) return
+    if (!editor || !initialData || isReady) {
+      return
+    }
+
+    if (initialData.doc) {
+      editor.commands.setContent(initialData.doc)
+    }
+    setIsReady(true)
+  }, [editor, initialData, isReady])
+
+  useEffect(() => {
+    if (!editor || !isReady) return
 
     const handleUpdate = async () => {
-      const sendable = sendableSteps(editor.state)
-      if (!sendable) {
-        return
-      }
+      const payload = sendableSteps(editor.state)
+      if (!payload) return
 
-      const version = getVersion(editor.state)
-      const payload = sendable.steps.map(step => step.toJSON())
-      await sendSteps(version, payload, String(sendable.clientID))
+      const jsonSteps = payload.steps.map(step => step.toJSON())
+      await sendSteps(getVersion(editor.state), jsonSteps, String(payload.clientID))
     }
 
     editor.on('update', handleUpdate)
-
-    return () => {
-      editor.off('update', handleUpdate)
-    }
-  }, [editor, isLoaded, sendSteps])
+    return () => editor.off('update', handleUpdate)
+  }, [editor, isReady, sendSteps])
 
   useEffect(() => {
-    if (!editor || !isLoaded) return
+    if (!editor || !isReady) return
 
     pollingRef.current = setInterval(async () => {
       const version = getVersion(editor.state)
-      const { steps, clientIDs } = await receiveSteps(version)
-      if (steps?.length) {
-        const mapped = steps.map((step: any) => Step.fromJSON(editor.schema, step))
-        const transaction = receiveTransaction(editor.state, mapped, clientIDs)
-        editor.view.dispatch(transaction)
+      const updates = await receiveSteps(version)
+      if (!updates?.steps?.length) {
+        return
       }
-    }, 750)
+
+      const steps = updates.steps.map((step: any) => Step.fromJSON(editor.schema, step))
+      const transaction = receiveTransaction(editor.state, steps, updates.clientIDs)
+      editor.view.dispatch(transaction)
+    }, 1000)
 
     return () => {
       if (pollingRef.current) {
         clearInterval(pollingRef.current)
       }
     }
-  }, [editor, isLoaded, receiveSteps])
+  }, [editor, isReady, receiveSteps])
 
   return (
     <div className="editor">
-      {!isLoaded ? <p>Syncing latest document…</p> : <EditorContent editor={editor} />}
+      {!isReady || !editor ? <p>Connecting to document service…</p> : <EditorContent editor={editor} />}
     </div>
   )
 }
