@@ -1,0 +1,39 @@
+.app {
+  font-family: system-ui, sans-serif;
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: #f5f7fb;
+  color: #1f2933;
+}
+
+.app-header {
+  padding: 2rem;
+  text-align: center;
+  background: white;
+  border-bottom: 1px solid #d5dce5;
+}
+
+.app-main {
+  flex: 1;
+  display: flex;
+  justify-content: center;
+  padding: 2rem;
+}
+
+textarea {
+  width: 100%;
+  max-width: 720px;
+  height: 360px;
+  padding: 1.5rem;
+  border: 1px solid #cbd2dd;
+  border-radius: 12px;
+  font-size: 1rem;
+  resize: vertical;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+}
+
+.subtitle {
+  margin-top: 0.5rem;
+  color: #52606d;
+}
