@@ -1,19 +1,72 @@
-.editor {
+.editor-container {
   background: white;
-  border: 1px solid #d5dce5;
-  border-radius: 16px;
-  padding: 1.5rem;
-  max-width: 780px;
-  margin: 0 auto;
-  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.12);
+  border-radius: 8px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
+  width: 100%;
+  max-width: 900px;
+  display: flex;
+  flex-direction: column;
+  min-height: 600px;
 }
 
-.editor .ProseMirror {
-  min-height: 320px;
+.editor-toolbar-wrapper {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 1rem;
+  border-bottom: 1px solid #e0e0e0;
+  background: #fafafa;
+}
+
+.editor-content {
+  flex: 1;
+  padding: 2rem;
+  min-height: 500px;
+}
+
+/* ProseMirror editor styles */
+.ProseMirror {
   outline: none;
+  font-size: 1rem;
   line-height: 1.6;
+  color: #1a1a1a;
 }
 
-.editor .ProseMirror p {
-  margin: 0 0 0.75rem;
+.ProseMirror p {
+  margin-bottom: 1rem;
+}
+
+.ProseMirror p:last-child {
+  margin-bottom: 0;
+}
+
+.ProseMirror strong {
+  font-weight: 600;
+}
+
+.ProseMirror em {
+  font-style: italic;
+}
+
+.ProseMirror:focus {
+  outline: none;
+}
+
+/* Placeholder */
+.ProseMirror p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  float: left;
+  color: #adb5bd;
+  pointer-events: none;
+  height: 0;
+}
+
+/* Loading state */
+.editor-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 500px;
+  font-size: 1rem;
+  color: #666;
 }

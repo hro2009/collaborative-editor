@@ -1,5 +1,16 @@
 .word-counter {
-  font-size: 0.875rem;
-  color: #52606d;
-  text-align: right;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.9rem;
+  color: #666;
+}
+
+.word-count-label {
+  font-weight: 500;
+}
+
+.word-count-value {
+  font-weight: 600;
+  color: #2196f3;
 }

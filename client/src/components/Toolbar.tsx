@@ -1,37 +1,33 @@
-import { Editor as EditorType } from '@tiptap/react'
+import React from 'react'
+import { useEditor } from '@tiptap/react'
 import './Toolbar.css'
 
-type Props = {
-  editor: EditorType | null
+interface ToolbarProps {
+  editor: ReturnType<typeof useEditor>
 }
 
-const Toolbar = ({ editor }: Props) => {
+const Toolbar: React.FC<ToolbarProps> = ({ editor }) => {
   if (!editor) {
     return null
-  }
-
-  const toggle = (command: () => EditorType) => () => {
-    command().run()
   }
 
   return (
     <div className="toolbar">
       <button
-        type="button"
-        className={editor.isActive('bold') ? 'active' : ''}
-        onClick={toggle(() => editor.chain().focus().toggleBold())}
+        onClick={() => editor.chain().focus().toggleBold().run()}
+        disabled={!editor.can().chain().focus().toggleBold().run()}
+        className={editor.isActive('bold') ? 'is-active' : ''}
+        title="Bold"
       >
-        Bold
+        <strong>B</strong>
       </button>
       <button
-        type="button"
-        className={editor.isActive('italic') ? 'active' : ''}
-        onClick={toggle(() => editor.chain().focus().toggleItalic())}
+        onClick={() => editor.chain().focus().toggleItalic().run()}
+        disabled={!editor.can().chain().focus().toggleItalic().run()}
+        className={editor.isActive('italic') ? 'is-active' : ''}
+        title="Italic"
       >
-        Italic
-      </button>
-      <button type="button" onClick={toggle(() => editor.chain().focus().setParagraph())}>
-        Paragraph
+        <em>I</em>
       </button>
     </div>
   )

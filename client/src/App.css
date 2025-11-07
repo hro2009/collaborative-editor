@@ -1,17 +1,26 @@
 .app {
-  font-family: system-ui, sans-serif;
-  min-height: 100vh;
   display: flex;
   flex-direction: column;
-  background: #f5f7fb;
-  color: #1f2933;
+  min-height: 100vh;
 }
 
 .app-header {
-  padding: 2rem;
-  text-align: center;
   background: white;
-  border-bottom: 1px solid #d5dce5;
+  border-bottom: 1px solid #e0e0e0;
+  padding: 1.5rem 2rem;
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.05);
+}
+
+.app-header h1 {
+  font-size: 1.75rem;
+  font-weight: 600;
+  color: #1a1a1a;
+  margin-bottom: 0.25rem;
+}
+
+.app-header .subtitle {
+  font-size: 0.9rem;
+  color: #666;
 }
 
 .app-main {
@@ -19,21 +28,4 @@
   display: flex;
   justify-content: center;
   padding: 2rem;
-}
-
-textarea {
-  width: 100%;
-  max-width: 720px;
-  height: 360px;
-  padding: 1.5rem;
-  border: 1px solid #cbd2dd;
-  border-radius: 12px;
-  font-size: 1rem;
-  resize: vertical;
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
-}
-
-.subtitle {
-  margin-top: 0.5rem;
-  color: #52606d;
 }
