@@ -55,8 +55,7 @@ const Editor = () => {
       const payload = sendableSteps(editor.state)
       if (!payload) return
 
-      const jsonSteps = payload.steps.map(step => step.toJSON())
-      await sendSteps(getVersion(editor.state), jsonSteps, String(payload.clientID))
+      await sendSteps(getVersion(editor.state), payload.steps, String(payload.clientID))
     }
 
     editor.on('update', handleUpdate)

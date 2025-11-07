@@ -1,68 +1,88 @@
 import express from 'express'
 import cors from 'cors'
-import { Step } from 'prosemirror-transform'
 import { DocumentInstance } from './document-instance'
-import { loadState, saveState } from './persistence'
+import { PersistenceLayer } from './persistence'
+import { Step } from 'prosemirror-transform'
 import { schema } from './schema'
 
 const app = express()
 app.use(cors())
 app.use(express.json({ limit: '1mb' }))
 
-const document = new DocumentInstance('default')
+const documentInstance = new DocumentInstance('default')
+const persistence = new PersistenceLayer('./data/steps.json')
 
-loadState()
-  .then(data => {
-    if (data) {
-      document.hydrate(data.doc, data.version, data.steps, data.clientIDs)
-    }
-  })
-  .catch(error => {
-    console.warn('Failed to load persisted document:', error)
-  })
+persistence
+  .load(documentInstance)
+  .catch(error => console.warn('Failed to load persisted document:', error))
 
-app.get('/health', (_req, res) => {
-  res.json({ status: 'ok', version: document.getSnapshot().version })
+app.get('/api/doc', (_req, res) => {
+  const doc = documentInstance.getDocument()
+  res.json({ doc: doc.toJSON(), version: documentInstance.getVersion() })
 })
 
-app.get('/document', (_req, res) => {
-  res.json(document.getSnapshot())
-})
-
-app.get('/steps', (req, res) => {
+app.get('/api/events', (req, res) => {
   const version = Number(req.query.version ?? 0)
-  const events = document.since(version)
-  if (!events) {
-    res.status(409).json({ message: 'History no longer available' })
+  if (Number.isNaN(version) || version < 0) {
+    res.status(400).json({ error: 'Invalid version' })
     return
   }
+
+  if (version > documentInstance.getVersion()) {
+    res.status(400).json({ error: 'Client ahead of server' })
+    return
+  }
+
+  const events = documentInstance.getEvents(version)
+  if (events === null) {
+    res.status(410).json({ error: 'History no longer available' })
+    return
+  }
+
   res.json({
+    version: documentInstance.getVersion(),
     steps: events.steps.map(step => step.toJSON()),
     clientIDs: events.clientIDs,
   })
 })
 
-app.post('/steps', async (req, res) => {
-  const { version, steps, clientID } = req.body
+app.post('/api/events', async (req, res) => {
+  const { version, steps: stepJSON, clientID } = req.body
 
-  if (!Array.isArray(steps) || typeof clientID !== 'string') {
-    res.status(400).json({ error: 'Missing steps or clientID' })
+  if (typeof version !== 'number' || version < 0) {
+    res.status(400).json({ error: 'Invalid version number' })
     return
   }
 
-  const parsedSteps = steps.map((step: any) => Step.fromJSON(schema, step))
-  const result = document.apply(version, parsedSteps, clientID)
-
-  if (!result) {
-    res.status(409).json({ error: 'Version conflict' })
+  if (!Array.isArray(stepJSON) || !stepJSON.length) {
+    res.status(400).json({ error: 'No steps provided' })
     return
   }
 
-  await saveState(document.serialize())
-  res.json(result)
+  let steps
+  try {
+    steps = stepJSON.map((json: any) => Step.fromJSON(schema, json))
+  } catch (error: any) {
+    res.status(400).json({ error: `Failed to parse steps: ${error.message}` })
+    return
+  }
+
+  try {
+    const result = documentInstance.addEvents(version, steps, clientID ?? 'anonymous')
+
+    if (!result) {
+      res.status(409).json({ error: 'Version conflict', currentVersion: documentInstance.getVersion() })
+      return
+    }
+
+    await persistence.save(documentInstance)
+    res.json(result)
+  } catch (error: any) {
+    res.status(400).json({ error: error.message })
+  }
 })
 
 const PORT = process.env.PORT || 4000
 app.listen(PORT, () => {
-  console.log(`Collaboration API running on port ${PORT}`)
+  console.log(`Collaboration API listening on port ${PORT}`)
 })
