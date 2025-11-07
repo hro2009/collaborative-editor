@@ -5,11 +5,14 @@ import { Step } from 'prosemirror-transform'
 import { sendableSteps, receiveTransaction, getVersion } from 'prosemirror-collab'
 import { Collaboration } from '../extensions/Collaboration'
 import { useCollaboration } from '../hooks/useCollaboration'
+import Toolbar from './Toolbar'
+import WordCounter from './WordCounter'
 import './Editor.css'
 
 const Editor = () => {
   const [initialData, setInitialData] = useState<{ doc: any; version: number } | null>(null)
   const [isReady, setIsReady] = useState(false)
+  const [wordCount, setWordCount] = useState(0)
   const { catchUp, sendSteps, receiveSteps } = useCollaboration()
   const pollingRef = useRef<ReturnType<typeof setInterval> | null>(null)
 
@@ -82,8 +85,32 @@ const Editor = () => {
     }
   }, [editor, isReady, receiveSteps])
 
+  useEffect(() => {
+    if (!editor) {
+      return
+    }
+
+    const updateCount = () => {
+      const text = editor.getText()
+      const count = text
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean).length
+      setWordCount(count)
+    }
+
+    editor.on('update', updateCount)
+    updateCount()
+
+    return () => {
+      editor.off('update', updateCount)
+    }
+  }, [editor])
+
   return (
     <div className="editor">
+      <Toolbar editor={editor} />
+      <WordCounter count={wordCount} />
       {!isReady || !editor ? <p>Connecting to document service…</p> : <EditorContent editor={editor} />}
     </div>
   )
