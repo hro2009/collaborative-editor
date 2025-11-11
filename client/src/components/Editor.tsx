@@ -4,12 +4,139 @@ import StarterKit from '@tiptap/starter-kit'
 import { sendableSteps, receiveTransaction, getVersion } from 'prosemirror-collab'
 import { Step } from 'prosemirror-transform'
 import { Node } from 'prosemirror-model'
-import { EditorState } from 'prosemirror-state'
+import { EditorState, TextSelection } from 'prosemirror-state'
 import { Collaboration } from '../extensions/Collaboration'
 import { useCollaboration } from '../hooks/useCollaboration'
 import WordCounter from './WordCounter'
 import Toolbar from './Toolbar'
 import './Editor.css'
+
+type StepJSON = ReturnType<Step['toJSON']>
+
+const REMOTE_CLIENT_ID = 'remote'
+
+const parseSteps = (schema: any, steps: StepJSON[] | undefined): Step[] => {
+  if (!steps || steps.length === 0) {
+    return []
+  }
+
+  return steps.map(step => Step.fromJSON(schema, step))
+}
+
+const normalizeClientIDs = (
+  clientIDs: string[] | undefined,
+  length: number,
+  fallback: string = REMOTE_CLIENT_ID
+) => {
+  if (clientIDs && clientIDs.length === length) {
+    return clientIDs
+  }
+
+  return Array(length).fill(fallback)
+}
+
+const guardSelection = (transaction: any, baseSelection: any) => {
+  if (
+    !transaction.selection ||
+    transaction.selection.$anchor.pos < 0 ||
+    transaction.selection.$anchor.pos > transaction.doc.content.size
+  ) {
+    try {
+      const mappedSelection = baseSelection?.map(transaction.doc, transaction.mapping)
+      if (
+        mappedSelection &&
+        mappedSelection.$anchor.pos >= 0 &&
+        mappedSelection.$anchor.pos <= transaction.doc.content.size
+      ) {
+        transaction.setSelection(mappedSelection)
+      }
+    } catch {
+      // Preserve original selection behaviour if mapping fails.
+    }
+  }
+}
+
+const dispatchSteps = (
+  editor: ReturnType<typeof useEditor>,
+  steps: Step[],
+  clientIDs: string[],
+  options: { preserveSelection?: boolean; selectionSnapshot?: any } = {}
+) => {
+  if (!editor || steps.length === 0) {
+    return null
+  }
+
+  const transaction = receiveTransaction(editor.state, steps, clientIDs)
+
+  if (options.preserveSelection) {
+    guardSelection(transaction, options.selectionSnapshot)
+  }
+
+  editor.view.dispatch(transaction)
+  return transaction
+}
+
+const resetEditorStateFromDoc = (
+  editor: ReturnType<typeof useEditor>,
+  docJSON: any
+) => {
+  if (!editor || !docJSON) {
+    return
+  }
+
+  const docNode = Node.fromJSON(editor.schema, docJSON)
+  const newState = EditorState.create({
+    doc: docNode,
+    schema: editor.schema,
+    plugins: editor.view.state.plugins,
+  })
+
+  editor.view.updateState(newState)
+
+  // Keep collaboration plugin internals in sync.
+  const syncTransaction = receiveTransaction(editor.state, [], [])
+  editor.view.dispatch(syncTransaction)
+}
+
+const restoreSelectionFromSnapshot = (
+  editor: ReturnType<typeof useEditor>,
+  selectionSnapshot: any,
+  previousDocSize: number
+) => {
+  if (!editor || !selectionSnapshot) {
+    return
+  }
+
+  try {
+    const oldPos = selectionSnapshot.anchor
+    const newDocSize = editor.state.doc.content.size
+    const relativePos = previousDocSize > 0 ? oldPos / previousDocSize : 0
+    const newPos = Math.min(Math.floor(relativePos * newDocSize), newDocSize)
+    const nextSelection = TextSelection.create(editor.state.doc, newPos)
+    const trWithSelection = editor.state.tr.setSelection(nextSelection)
+    editor.view.dispatch(trWithSelection)
+  } catch {
+    // Ignore selection restoration errors to avoid breaking editing.
+  }
+}
+
+const reloadDocumentFromServer = async (
+  editor: ReturnType<typeof useEditor>,
+  catchUp: () => Promise<{ doc: any }>,
+  selectionSnapshot: any
+) => {
+  if (!editor) {
+    return
+  }
+
+  const previousDocSize = editor.state.doc.content.size
+  const { doc: serverDoc } = await catchUp()
+
+  if (serverDoc) {
+    resetEditorStateFromDoc(editor, serverDoc)
+    restoreSelectionFromSnapshot(editor, selectionSnapshot, previousDocSize)
+  }
+}
 
 const Editor: React.FC = () => {
   const [wordCount, setWordCount] = useState(0)
@@ -21,6 +148,51 @@ const Editor: React.FC = () => {
   const lastSentVersionRef = useRef(0)
   const editorCreatedRef = useRef(false)
   const ourClientIDRef = useRef<string | null>(null)
+
+  const handleVersionConflict = async (conflictError: any) => {
+    if (!editor) {
+      return
+    }
+
+    try {
+      let serverVersion: number | null = null
+
+      if (conflictError.response) {
+        const errorData = await conflictError.response.json().catch(() => ({}))
+        if (typeof errorData.currentVersion === 'number') {
+          serverVersion = errorData.currentVersion
+        }
+      }
+
+      const selectionSnapshot = editor.state.selection
+      const fallbackVersion = getVersion(editor.state)
+      const versionToUse = serverVersion ?? fallbackVersion
+      const data = await receiveSteps(versionToUse)
+
+      if (data && data.steps && data.steps.length > 0) {
+        const parsedSteps = parseSteps(editor.schema, data.steps)
+        const clientIDs = normalizeClientIDs(data.clientIDs, parsedSteps.length)
+
+        dispatchSteps(editor, parsedSteps, clientIDs, {
+          preserveSelection: true,
+          selectionSnapshot,
+        })
+
+        if (serverVersion !== null && getVersion(editor.state) !== serverVersion) {
+          await reloadDocumentFromServer(editor, catchUp, selectionSnapshot)
+        }
+      } else {
+        await reloadDocumentFromServer(editor, catchUp, selectionSnapshot)
+      }
+    } catch (syncError: any) {
+      console.error('Failed to sync after conflict:', syncError)
+      try {
+        await reloadDocumentFromServer(editor, catchUp, editor?.state.selection)
+      } catch (catchUpError: any) {
+        console.error('Failed to catch up:', catchUpError)
+      }
+    }
+  }
 
   useEffect(() => {
     const fetchInitialData = async () => {
@@ -75,29 +247,21 @@ const Editor: React.FC = () => {
 
     const loadInitialDocument = async () => {
       if (initialData.doc) {
-        const { state } = editor.view
-        const doc = Node.fromJSON(editor.schema, initialData.doc)
-        const newState = EditorState.create({
-          doc: doc,
-          schema: editor.schema,
-          plugins: state.plugins,
-        })
-        editor.view.updateState(newState)
+        resetEditorStateFromDoc(editor, initialData.doc)
 
-        const { receiveTransaction, getVersion } = await import('prosemirror-collab')
         const currentVersion = getVersion(editor.state)
 
         if (currentVersion !== initialData.version) {
           try {
             const data = await receiveSteps(currentVersion)
-            if (data && data.steps && data.steps.length > 0) {
-              const parsedSteps = data.steps.map((s: any) => Step.fromJSON(editor.schema, s))
-              const clientIDs = data.clientIDs || Array(parsedSteps.length).fill('remote')
-              const syncTr = receiveTransaction(editor.state, parsedSteps, clientIDs)
-              editor.view.dispatch(syncTr)
+            const parsedSteps = parseSteps(editor.schema, data?.steps)
+
+            if (parsedSteps.length > 0) {
+              const clientIDs = normalizeClientIDs(data?.clientIDs, parsedSteps.length)
+              dispatchSteps(editor, parsedSteps, clientIDs)
             } else {
-              const syncTr = receiveTransaction(editor.state, [], [])
-              editor.view.dispatch(syncTr)
+              const noopTransaction = receiveTransaction(editor.state, [], [])
+              editor.view.dispatch(noopTransaction)
             }
           } catch (error: any) {
             console.error('Failed to sync version:', error)
@@ -132,175 +296,27 @@ const Editor: React.FC = () => {
             ourClientIDRef.current = clientID
             const result = await sendSteps(version, stepsToSend, clientID)
 
-            const confirmTr = receiveTransaction(
-              editor.state,
+            dispatchSteps(
+              editor,
               stepsToSend,
               Array(stepsToSend.length).fill(clientID)
             )
-            editor.view.dispatch(confirmTr)
 
             if (result.version !== version + stepsToSend.length) {
               const currentVersion = getVersion(editor.state)
               const data = await receiveSteps(currentVersion)
-              if (data && data.steps && data.steps.length > 0) {
-                const parsedSteps = data.steps.map((s: any) => Step.fromJSON(editor.schema, s))
-                const tr = receiveTransaction(
-                  editor.state,
-                  parsedSteps,
-                  data.clientIDs || Array(parsedSteps.length).fill('remote')
-                )
-                editor.view.dispatch(tr)
+              const parsedSteps = parseSteps(editor.schema, data?.steps)
+
+              if (parsedSteps.length > 0) {
+                const clientIDs = normalizeClientIDs(data?.clientIDs, parsedSteps.length)
+                dispatchSteps(editor, parsedSteps, clientIDs)
               }
             }
 
             lastSentVersionRef.current = result.version
           } catch (error: any) {
             if (error.message === 'Version conflict' || error.response?.status === 409) {
-              try {
-                let serverVersion = null
-                if (error.response) {
-                  const errorData = await error.response.json().catch(() => ({}))
-                  serverVersion = errorData.currentVersion
-                }
-
-                const currentVersion = getVersion(editor.state)
-                const versionToUse =
-                  serverVersion !== null && serverVersion !== undefined
-                    ? serverVersion
-                    : currentVersion
-                const data = await receiveSteps(versionToUse)
-
-                if (data && data.steps && data.steps.length > 0) {
-                  const currentSelection = editor.state.selection
-                  const parsedSteps = data.steps.map((s: any) => Step.fromJSON(editor.schema, s))
-                  const tr = receiveTransaction(
-                    editor.state,
-                    parsedSteps,
-                    data.clientIDs || Array(parsedSteps.length).fill('remote')
-                  )
-
-                  if (
-                    !tr.selection ||
-                    tr.selection.$anchor.pos < 0 ||
-                    tr.selection.$anchor.pos > tr.doc.content.size
-                  ) {
-                    try {
-                      const mappedSelection = currentSelection.map(tr.doc, tr.mapping)
-                      if (mappedSelection) {
-                        tr.setSelection(mappedSelection)
-                      }
-                    } catch (e) {
-                      // Selection mapping failed
-                    }
-                  }
-
-                  editor.view.dispatch(tr)
-                  const syncedVersion = getVersion(editor.state)
-
-                  if (syncedVersion !== serverVersion) {
-                    const { doc: serverDoc } = await catchUp()
-                    if (serverDoc) {
-                      const currentSelection = editor.state.selection
-                      const { Node } = await import('prosemirror-model')
-                      const { EditorState } = await import('prosemirror-state')
-                      const docNode = Node.fromJSON(editor.schema, serverDoc)
-                      const newState = EditorState.create({
-                        doc: docNode,
-                        schema: editor.schema,
-                        plugins: editor.view.state.plugins,
-                      })
-                      const { receiveTransaction: receiveTransactionSync } = await import(
-                        'prosemirror-collab'
-                      )
-                      const syncTr = receiveTransactionSync(newState, [], [])
-                      editor.view.dispatch(syncTr)
-                      const updatedState = editor.state
-                      try {
-                        const oldPos = currentSelection.anchor
-                        const oldDocSize = editor.state.doc.content.size
-                        const newDocSize = newState.doc.content.size
-                        const relativePos = oldDocSize > 0 ? oldPos / oldDocSize : 0
-                        const newPos = Math.min(Math.floor(relativePos * newDocSize), newDocSize)
-                        const { TextSelection } = await import('prosemirror-state')
-                        const newSelection = TextSelection.create(updatedState.doc, newPos)
-                        const trWithSelection = updatedState.tr.setSelection(newSelection)
-                        editor.view.dispatch(trWithSelection)
-                      } catch (e) {
-                        // Selection preservation failed
-                      }
-                    }
-                  }
-                } else {
-                  const { doc: serverDoc } = await catchUp()
-                  if (serverDoc) {
-                    const currentSelection = editor.state.selection
-                    const { Node } = await import('prosemirror-model')
-                    const { EditorState } = await import('prosemirror-state')
-                    const docNode = Node.fromJSON(editor.schema, serverDoc)
-                    const newState = EditorState.create({
-                      doc: docNode,
-                      schema: editor.schema,
-                      plugins: editor.view.state.plugins,
-                    })
-                    const { receiveTransaction: receiveTransactionSync } = await import(
-                      'prosemirror-collab'
-                    )
-                    const syncTr = receiveTransactionSync(newState, [], [])
-                    editor.view.dispatch(syncTr)
-                    const updatedState = editor.state
-                    try {
-                      const oldPos = currentSelection.anchor
-                      const oldDocSize = editor.state.doc.content.size
-                      const newDocSize = newState.doc.content.size
-                      const relativePos = oldDocSize > 0 ? oldPos / oldDocSize : 0
-                      const newPos = Math.min(Math.floor(relativePos * newDocSize), newDocSize)
-                      const { TextSelection } = await import('prosemirror-state')
-                      const newSelection = TextSelection.create(updatedState.doc, newPos)
-                      const trWithSelection = updatedState.tr.setSelection(newSelection)
-                      editor.view.dispatch(trWithSelection)
-                    } catch (e) {
-                      // Selection preservation failed
-                    }
-                  }
-                }
-              } catch (syncError: any) {
-                console.error('Failed to sync after conflict:', syncError)
-                try {
-                  const { doc } = await catchUp()
-                  if (doc) {
-                    const currentSelection = editor.state.selection
-                    const { Node } = await import('prosemirror-model')
-                    const { EditorState } = await import('prosemirror-state')
-                    const docNode = Node.fromJSON(editor.schema, doc)
-                    const newState = EditorState.create({
-                      doc: docNode,
-                      schema: editor.schema,
-                      plugins: editor.view.state.plugins,
-                    })
-                    const { receiveTransaction: receiveTransactionSync } = await import(
-                      'prosemirror-collab'
-                    )
-                    const syncTr = receiveTransactionSync(newState, [], [])
-                    editor.view.dispatch(syncTr)
-                    const updatedState = editor.state
-                    try {
-                      const oldPos = currentSelection.anchor
-                      const oldDocSize = editor.state.doc.content.size
-                      const newDocSize = newState.doc.content.size
-                      const relativePos = oldDocSize > 0 ? oldPos / oldDocSize : 0
-                      const newPos = Math.min(Math.floor(relativePos * newDocSize), newDocSize)
-                      const { TextSelection } = await import('prosemirror-state')
-                      const newSelection = TextSelection.create(updatedState.doc, newPos)
-                      const trWithSelection = updatedState.tr.setSelection(newSelection)
-                      editor.view.dispatch(trWithSelection)
-                    } catch (e) {
-                      // Selection preservation failed
-                    }
-                  }
-                } catch (catchUpError: any) {
-                  console.error('Failed to catch up:', catchUpError)
-                }
-              }
+              await handleVersionConflict(error)
             } else {
               console.error('Failed to send steps:', error)
             }
@@ -328,9 +344,8 @@ const Editor: React.FC = () => {
         const data = await receiveSteps(version)
 
         if (data && data.steps && Array.isArray(data.steps) && data.steps.length > 0) {
-          const currentSelection = editor.state.selection
-          const parsedSteps = data.steps.map((s: any) => Step.fromJSON(editor.schema, s))
-          const clientIDs = data.clientIDs || Array(parsedSteps.length).fill('remote')
+          const parsedSteps = parseSteps(editor.schema, data.steps)
+          const clientIDs = normalizeClientIDs(data.clientIDs, parsedSteps.length)
           const ourClientID = ourClientIDRef.current
           const allStepsAreOurs =
             ourClientID && clientIDs.every(id => String(id) === String(ourClientID))
@@ -341,28 +356,10 @@ const Editor: React.FC = () => {
               editor.view.dispatch(tr)
             }
           } else {
-            const tr = receiveTransaction(editor.state, parsedSteps, clientIDs)
-
-            if (
-              !tr.selection ||
-              tr.selection.$anchor.pos < 0 ||
-              tr.selection.$anchor.pos > tr.doc.content.size
-            ) {
-              try {
-                const mappedSelection = currentSelection.map(tr.doc, tr.mapping)
-                if (
-                  mappedSelection &&
-                  mappedSelection.$anchor.pos >= 0 &&
-                  mappedSelection.$anchor.pos <= tr.doc.content.size
-                ) {
-                  tr.setSelection(mappedSelection)
-                }
-              } catch (e) {
-                // Selection mapping failed
-              }
-            }
-
-            editor.view.dispatch(tr)
+            dispatchSteps(editor, parsedSteps, clientIDs, {
+              preserveSelection: true,
+              selectionSnapshot: editor.state.selection,
+            })
           }
         }
       } catch (error: any) {
